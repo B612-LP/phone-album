@@ -1,0 +1,6 @@
+/build/
+*.p12
+*.jks
+*.pass
+*.keystore
+pair.json
