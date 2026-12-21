@@ -2,6 +2,10 @@
 
 在 Android 上照常拍照或截屏，Mac 直接 `⌘V`。需要挑图时，在 Finder 或标准打开对话框的个人收藏里选「手机相册」。日常通过手机热点或同一局域网传输，不需要云服务、数据线、无线 ADB 或专门的 Mac 窗口。
 
+[MIT 开源许可](LICENSE) · [从源码安装](#初次部署与更新) · [Android 构建说明](android/README.md)
+
+**安装前请了解**：这是需要自行构建的个人工具。首次安装需要 USB 调试和读取全部照片的权限。配对后 Mac 会自动缓存最近的图片，默认把新拍照和截图写入系统剪贴板。只在自己信任的设备之间配对，不要把配对文件、签名材料或相册内容贴到公开 Issue 中。
+
 ## 日常使用
 
 - **即时粘贴**：连接期间，相机和截图目录的新图片自动进入 Mac 本机剪贴板，连续拍摄以最近一张为准。下载及其他相册只同步。传输期间若又在电脑上复制了内容，则保留电脑新内容。启动、休眠恢复和断线重连只同步，不补写历史图片。系统剪贴板也可能被用户的剪贴板管理工具读取。
@@ -15,10 +19,18 @@
 适用 Android 14–16、macOS（实测 Apple Silicon、macOS 27.3）。用 Xcode Command Line Tools、Python 3.9+（优先 Homebrew 3.12）、ADB、OpenJDK、Android SDK 36 构建，无 Gradle 和第三方 Python 包。SDK 布局见 [Android 构建说明](android/README.md)。
 
 ```sh
+git clone https://github.com/B612-LP/phone-album.git
+cd phone-album
 # 仅连接一部已授权 USB 调试的手机；按需在手机确认安装，允许所有照片。
 python3 install.py phone
 python3 install.py mac
-# 只对已有匹配的 SwiftBar 状态面板使用，结构不符会拒绝写入。
+~/.local/bin/phone-album status
+```
+
+到这里就可以使用 Finder 和 `⌘V` 了。**不需要 SwiftBar**。仓库附带的菜单适配器只适用于作者已有的特定面板，并非通用插件；没有该面板时请使用下文的命令行开关。
+
+```sh
+# 可选：只对已有匹配的 SwiftBar 状态面板使用，结构不符会拒绝写入。
 python3 menu/install.py --dry-run
 python3 install.py menu
 ```

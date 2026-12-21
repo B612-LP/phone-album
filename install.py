@@ -120,7 +120,11 @@ def mac(build):
     print('Installed login service and Finder favorite.')
 
 
-def menu(remove=False):
+def menu(remove=False, optional=False):
+    panel = Path.home() / 'Library/Application Support/SwiftBar/Plugins/status.30s.sh'
+    if (optional or remove) and not panel.exists():
+        print('No existing SwiftBar panel; skipping optional menu integration.')
+        return
     run(sys.executable, 'menu/install.py', *(['--remove'] if remove else []))
 
 
@@ -139,7 +143,7 @@ def main():
     if a.part in ('mac', 'all'):
         mac(not a.built)
     if a.part in ('menu', 'all'):
-        menu()
+        menu(optional=a.part == 'all')
     if a.part == 'disable':
         stop()
         if (BASE / 'added-favorite').is_file():
