@@ -63,7 +63,8 @@ def probe():
             until = start + 16
             while time.monotonic() < until:
                 m.tick()
-                m.pool.submit(lambda: None).result(timeout=15)
+                if m.last_job:
+                    m.last_job.result(timeout=15)
                 if m.metrics['copied']:
                     break
                 time.sleep(1)
@@ -82,6 +83,7 @@ def probe():
             assert matches and matches[0].read_bytes() == ORIGINAL
             print(f'LAN + private clipboard {elapsed:.2f}s; real Finder view verified; unchanged PNG bytes.')
         finally:
+            m.reset('offline')
             m.pool.shutdown()
             album.prefs = original_prefs
             if pushed:

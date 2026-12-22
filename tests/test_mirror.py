@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -56,7 +57,8 @@ class Tests(unittest.TestCase):
         self.addCleanup(self.m.pool.shutdown)
 
     def flush(self):
-        self.m.pool.submit(lambda: None).result(timeout=5)
+        if self.m.last_job:
+            self.m.last_job.result(timeout=5)
 
     def test_only_latest_capture(self):
         self.m.tick()
@@ -64,7 +66,11 @@ class Tests(unittest.TestCase):
         self.phone.data_set += [image(2), image(3, 'screenshot'), image(4, 'other')]
         self.m.tick()
         self.flush()
-        self.copy.assert_called_once_with(self.lib.originals / '3-3-3', 100)
+        self.copy.assert_called_once()
+        path, expected, kind, marker, token = self.copy.call_args.args
+        self.assertEqual((expected, kind, marker.read_text()), (100, 'screenshot', token))
+        self.assertFalse(path.exists())
+        self.assertEqual((self.lib.originals / '3-3-3').read_bytes(), b'xxx')
         self.assertEqual(self.m.metrics['copied'], 1)
         self.assertEqual(self.phone.requests, [(3, False)])
         self.phone.data_set.append(image(5, 'other'))
@@ -106,6 +112,105 @@ class Tests(unittest.TestCase):
         self.flush()
         self.assertEqual(self.copy.call_count, 1)
         self.assertEqual(len(self.lib.rows), 3)
+
+    def delta(self, *rows, removed=(), reset=False, delay=0):
+        msg = dict(rows=list(rows), removed=list(removed), reset=reset, now=1005000)
+        self.m.inbox.put((self.m.listener, msg, time.monotonic() - delay))
+        self.m.tick()
+
+    def test_incremental_preview_and_partial_deletes(self):
+        self.m.tick()
+        self.m.listener = object()
+        self.phone.clip = lambda row: b'scaled'
+        self.delta(image(2), image(3, 'other'), removed=[1, 2])
+        self.flush()
+        self.assertEqual(self.m.metrics['last_clip']['bytes'], 6)
+        self.assertEqual(self.m.metrics['full_scans'], 1)
+        self.assertEqual(self.phone.requests, [])
+        self.assertEqual([r['id'] for r in self.lib.rows], [3, 2])
+        camera = self.lib.rows[1]
+        self.assertFalse(self.lib.path(camera).exists())
+        self.assertEqual(self.lib.fetch(camera), b'xxx')
+        self.delta(image(2))
+        self.delta(image(2, size=4))
+        self.delta(image(4, 'other'))
+        self.delta(image(5, 'screenshot'), delay=10)
+        self.flush()
+        self.copy.assert_called_once()
+        self.delta(reset=True)
+        self.assertEqual(self.m.metrics['full_scans'], 2)
+        self.assertEqual([r['id'] for r in self.lib.rows], [1])
+        self.copy.assert_called_once()
+
+    def test_capture_preempts_reconciliation_and_second_wins(self):
+        self.m.tick()
+        self.m.listener = object()
+        release = threading.Event()
+        started = threading.Event()
+        def clip(row):
+            started.set()
+            release.wait(3)
+            return b'preview'
+        self.phone.clip = clip
+        reconcile = self.lib.reconcile
+        def check_order(*args, **kwargs):
+            self.assertTrue(started.wait(2))
+            reconcile(*args, **kwargs)
+        with patch.object(self.lib, 'reconcile', check_order):
+            self.delta(image(2))
+        stale, marker = self.m.last_job, self.m.marker.read_bytes()
+        try:
+            self.delta(image(3, 'screenshot'))
+            self.flush()
+            self.assertNotEqual(marker, self.m.marker.read_bytes())
+        finally:
+            release.set()
+        stale.result(timeout=2)
+        self.copy.assert_called_once()
+        self.assertEqual(self.copy.call_args.args[2], 'screenshot')
+        self.assertEqual(self.phone.requests, [(3, False)])
+        self.assertEqual(self.lib.path(self.lib.rows[0]).read_bytes(), b'xxx')
+
+    def test_busy_decoder_retry_and_deleted_pending_cancel(self):
+        self.m.tick()
+        self.m.listener = object()
+        with patch.object(self.phone, 'clip', create=True, side_effect=[album.Busy(), b'jpeg']):
+            self.delta(image(2))
+            self.flush()
+        self.copy.assert_called_once()
+        release = threading.Event()
+        self.phone.clip = lambda row: release.wait(2) and b'jpeg'
+        self.delta(image(3))
+        self.delta(removed=[3])
+        release.set()
+        self.flush()
+        self.assertFalse(self.m.marker.exists())
+        self.copy.assert_called_once()
+
+    def test_hotspot_change_breaks_backoff_without_pasting_backlog(self):
+        self.m.last_attempt = time.monotonic()
+        self.m.retry = 60
+        self.m.tick()
+        self.assertFalse(self.lib.online)
+        self.phone.route_changed = lambda: True
+        self.m.network = type('Network', (), {'changed': lambda self: True})()
+        self.phone.data_set.append(image(2))
+        self.m.tick()
+        self.assertTrue(self.lib.online)
+        self.assertEqual(self.m.retry, 0)
+        self.copy.assert_not_called()
+
+    def test_event_disconnect_and_replay_fence(self):
+        self.m.tick()
+        old = object()
+        self.m.listener = object()
+        self.m.inbox.put((old, ConnectionError(), 0))
+        self.m.tick()
+        self.assertTrue(self.lib.online)
+        self.m.inbox.put((self.m.listener, ConnectionError(), 0))
+        with self.assertRaises(ConnectionError):
+            self.m.tick()
+        self.copy.assert_not_called()
 
     def test_ordering_quota_eviction_and_safety(self):
         self.lib.online = True

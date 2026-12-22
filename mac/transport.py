@@ -1,4 +1,5 @@
 """Local-only transport. USB supplies the certificate pin, not LAN discovery."""
+import ctypes
 import hashlib
 import hmac
 import http.client
@@ -43,6 +44,30 @@ def gateway():
     return None
 
 
+class NetworkChanges:
+    """Darwin's shared-memory notification bit. No probes or route changes."""
+    def __init__(self):
+        self.api = None
+        self.token = ctypes.c_int()
+        try:
+            api = ctypes.CDLL(None)
+            if api.notify_register_check(b'com.apple.system.config.network_change',
+                                         ctypes.byref(self.token)) == 0:
+                self.api = api
+                self.changed()  # first check is always true
+        except (OSError, AttributeError):
+            self.close()  # regular backoff still works without Darwin notify
+
+    def changed(self):
+        flag = ctypes.c_int()
+        return bool(self.api and self.api.notify_check(self.token, ctypes.byref(flag)) == 0 and flag.value)
+
+    def close(self):
+        if self.api:
+            self.api.notify_cancel(self.token)
+            self.api = None
+
+
 def discover():
     """A reply is only a hint. Authenticated HTTPS is mandatory even over USB."""
     gw = gateway()
@@ -69,6 +94,10 @@ def discover():
     return [(host, PORT) for host in results]
 
 
+class Busy(ConnectionError):
+    """A bounded Android worker pool is occupied."""
+
+
 class PinnedConnection(http.client.HTTPSConnection):
     def __init__(self, endpoint, pin, context, timeout):
         super().__init__(*endpoint, timeout=timeout, context=context)
@@ -87,6 +116,8 @@ class Phone:
         self.pair = validate_pair(pair)
         self.endpoint = None
         self.local = threading.local()
+        self.cursor = None
+        self.waiter = None
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         # An offline, self-signed AndroidKeyStore cert: verify the exact DER pin instead of CA.
@@ -103,6 +134,9 @@ class Phone:
             conn = None
         if not conn:
             conn = self.local.conn = PinnedConnection(address, self.pair['sha256'], self.context, timeout)
+        waiting = path.startswith('/events/')
+        if waiting:
+            self.waiter = conn
         for attempt in range(2):
             reuse = conn.sock is not None
             try:
@@ -113,6 +147,8 @@ class Phone:
                 r = conn.getresponse()
                 if r.status != 200:
                     conn.close()
+                    if r.status == 503:
+                        raise Busy('HTTP 503')
                     raise ConnectionError(f'HTTP {r.status}')
                 if r.length is not None and r.length > limit:
                     raise ValueError('Too large')
@@ -122,12 +158,51 @@ class Phone:
                 return data
             except (OSError, http.client.HTTPException, ValueError) as e:
                 conn.close()
-                if not reuse or attempt or isinstance(e, (ssl.SSLError, ValueError)):
+                if waiting or not reuse or attempt or isinstance(e, (ssl.SSLError, ValueError, Busy)):
                     raise
 
     def state(self, endpoint=None, timeout=4):
         obj = json.loads(self.get('/state', 4096, endpoint, timeout))
+        self.cursor = self.check_cursor(obj['cursor']) if 'cursor' in obj else None
         return str(obj['generation']), int(obj['now']) / 1000
+
+    @staticmethod
+    def check_cursor(value):
+        if not isinstance(value, str) or not re.fullmatch('[A-Za-z0-9_-]{1,160}', value):
+            raise ValueError('Invalid event cursor')
+        return value
+
+    def events(self, cursor):
+        obj = json.loads(self.get('/events/' + self.check_cursor(cursor), 8 << 20, timeout=55))
+        self.check_cursor(obj['cursor'])
+        return obj
+
+    def route_changed(self):
+        if self.endpoint is None or self.endpoint == USB:
+            return True
+        # Filter out unrelated network notifications (e.g. a secondary interface).
+        # A UDP connect selects a local route without transmitting a packet.
+        sock = self.waiter.sock if self.waiter else None
+        if sock is None:
+            return False
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(self.endpoint)
+                return probe.getsockname()[0] != sock.getsockname()[0]
+        except OSError:
+            return True
+
+    def interrupt(self):
+        conn = self.waiter
+        sock = conn.sock if conn else None
+        if sock:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def clip(self, row):
+        return self.get('/clip/' + str(int(row['id'])), 16 << 20, timeout=8)
 
     def images(self):
         return json.loads(self.get('/images', 64 << 20, timeout=20))

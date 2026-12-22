@@ -23,6 +23,13 @@ final class Photo {
         }
     }
 
+    static int[] clipSize(int width, int height) {
+        if (width <= 0 || height <= 0) throw new IllegalArgumentException("Empty image");
+        double scale = Math.min(1.0, 2560.0 / Math.max(width, height));
+        return new int[] {Math.max(1, (int)Math.round(width * scale)),
+                          Math.max(1, (int)Math.round(height * scale))};
+    }
+
     /** Accept only canonical numeric IDs; never use request data as a path or SQL. */
     static long id(String value) {
         if (value.isEmpty() || value.length() > 19 || value.charAt(0) == '0') return -1;

@@ -125,9 +125,11 @@ class Library:
         except FileNotFoundError:
             pass
 
-    def _link(self, ident):
+    def _link(self, ident, incremental=False):
         src = self.originals / ident
         for rel in self.views.get(ident, []):
+            if incremental and self.links.get(rel) == ident:
+                continue
             path = Path(rel)
             dest = self._dir(path.parent) / path.name
             try:
@@ -137,7 +139,7 @@ class Library:
                     continue
             self.links[rel] = ident
 
-    def reconcile(self, rows, budget, persist=True):
+    def reconcile(self, rows, budget, persist=True, incremental=False):
         with self.lock:
             self.rows = rows
             self.wanted = selection(rows, budget)
@@ -166,7 +168,7 @@ class Library:
                     src.unlink()
                 else:
                     self.used += src.stat().st_size
-                    self._link(src.name)
+                    self._link(src.name, incremental)
             if persist:
                 save(self.base / 'index.json', rows)
             save(self.base / 'links.json', self.links)
@@ -188,7 +190,7 @@ class Library:
             if used > 64 * MiB:
                 p.unlink()
 
-    def fetch(self, row, thumb=False):
+    def fetch(self, row, thumb=False, *, prefetched=None):
         ident = key(row)
         dest = (self.thumbs if thumb else self.originals) / ident
         with self.fetch_locks[row['id'] % len(self.fetch_locks)]:
@@ -197,7 +199,7 @@ class Library:
                     return dest.read_bytes()
                 if not self.online:
                     raise ConnectionError('Offline')
-            data = self.phone.data(row, thumb)
+            data = self.phone.data(row, thumb) if prefetched is None else prefetched
             if not data or (not thumb and len(data) != row['size']):
                 raise ValueError('Inconsistent MediaStore size')
             with self.lock:

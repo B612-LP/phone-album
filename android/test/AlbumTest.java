@@ -3,7 +3,8 @@ package local.spark.album;
 import java.io.*;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
+import java.util.*;
+import java.util.concurrent.*;
 
 /** JVM-only protocol and media policy tests; no phone, SDK runtime or pairing data. */
 public final class AlbumTest {
@@ -16,10 +17,59 @@ public final class AlbumTest {
         access();
         persistentRequests();
         responses();
-        System.out.println("PASS: media policy, network allowlist, authorization, keep-alive and body framing");
+        events();
+        System.out.println("PASS: media policy, clip size, event replay/overflow/timeout, network allowlist, authorization, keep-alive and body framing");
+    }
+
+    private static void events() throws Exception {
+        EventLog log = new EventLog();
+        String a = log.checkpoint(log.position(), "v", 11);
+        String b = log.checkpoint(log.position(), "v", 11);
+        assert !a.equals(b) && a.matches("[A-Za-z0-9_-]+") && b.matches("[A-Za-z0-9_-]+");
+        EventLog.Page idle = log.await(a, 1);
+        assert !idle.signaled() && !idle.reset("v", 11) && idle.since() == 11;
+        assert idle.reset("v", 10) && idle.reset("other", 30);
+        assert log.await("unknown", 45000).reset("v", 11);
+        assert new EventLog().await(a, 45000).reset("v", 11);
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<EventLog.Page> left = workers.submit(() -> log.await(a, 45000));
+            Future<EventLog.Page> right = workers.submit(() -> log.await(b, 45000));
+            log.changed(Arrays.asList(100L, 100L), false);
+            EventLog.Page first = left.get(2, TimeUnit.SECONDS);
+            assert first.signaled() && first.ids.equals(Set.of(100L));
+            assert right.get(2, TimeUnit.SECONDS).ids.equals(first.ids);
+            // Event during serialization, after the page was captured, survives checkpointing.
+            log.changed(Arrays.asList(101L, 102L), true);
+            String next = log.checkpoint(first.end, "v", 12);
+            EventLog.Page second = log.await(next, 0);
+            assert second.ids.equals(Set.of(101L, 102L)) && second.deletes.equals(second.ids);
+            assert log.await(a, 0).ids.equals(Set.of(100L, 101L, 102L));
+            String beforeBroad = log.checkpoint(second.end, "v", 13);
+            log.changed(Collections.emptyList(), false);
+            EventLog.Page broad = log.await(beforeBroad, 0);
+            assert broad.signaled() && broad.ids.isEmpty() && !broad.reset("v", 14);
+            String current = log.checkpoint(broad.end, "v", 14);
+            assert !log.await(current, 1).signaled();
+            for (int i = 0; i <= EventLog.LIMIT; i++) log.changed(Collections.singleton((long)i), false);
+            assert log.await(current, 0).reset("v", 15);
+            String stale = log.checkpoint(log.position(), "v", 15);
+            for (int i = 0; i < EventLog.LIMIT; i++) log.checkpoint(log.position(), "v", 15);
+            assert log.await(stale, 0).reset("v", 15);
+            String last = log.checkpoint(log.position(), "v", 16);
+            Future<EventLog.Page> waiter = workers.submit(() -> log.await(last, 45000));
+            log.close();
+            assert waiter.get(2, TimeUnit.SECONDS).reset("v", 16);
+        } finally {
+            workers.shutdownNow();
+        }
     }
 
     private static void media() {
+        assert Arrays.equals(Photo.clipSize(4096, 3072), new int[] {2560, 1920});
+        assert Arrays.equals(Photo.clipSize(3072, 4096), new int[] {1920, 2560});
+        assert Arrays.equals(Photo.clipSize(960, 640), new int[] {960, 640});
+        assert Arrays.equals(Photo.clipSize(1, 99999), new int[] {1, 2560});
         assert Photo.visible("DCIM/Camera/", "picture.jpg");
         assert !Photo.visible("DCIM/.thumbnails/", "picture.jpg");
         assert !Photo.visible(".trash/DCIM/", "picture.jpg");
