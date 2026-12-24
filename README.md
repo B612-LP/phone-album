@@ -42,6 +42,18 @@ python3 install.py menu
 - **撤销 Mac 集成**：`python3 install.py disable`。停止登录服务并撤销本工具添加的收藏和菜单片段；保留缓存、配对、签名密钥与工具文件。手机端可点「停止共享」。仅移除菜单用 `python3 menu/install.py --remove`。
 - **隐私**：原图、索引、签名和配对资料在 Mac 用户本地 `~/.local/share/phone-album/`，不在仓库。SwiftBar 修改前将原面板备份到 `~/.local/state/phone-album/swiftbar-backups/`，卸载只剥离本工具片段。不要分享这些目录。开发版使用 `run-as` 读取配对资料，仅授权可信 ADB 主机。撤销已配对电脑时，停止手机共享并清除应用数据，再重新配对。
 
+## 可选：给 Agent 看手机图片
+
+已配置 Mac 镜像后，可将 [phone-album 技能](skills/phone-album/SKILL.md) 安装为 DSH 用户级技能。无需 MCP，不改手机端。`list` 和 `get` 只依赖 Python 标准库；`preview` 另需 `/usr/bin/python3` 可导入 Pillow。
+
+```sh
+# 首次安装，在仓库根目录执行，不覆盖同名技能。
+mkdir -p ~/.dsh/skills && mkdir ~/.dsh/skills/phone-album && \
+  cp -R skills/phone-album/{SKILL.md,scripts} ~/.dsh/skills/phone-album/
+```
+
+例如「去手机相册看看我刚截的那批图，按顺序总结」。技能约定仅按明确请求查阅，优先使用本地缓存，历史图依赖在线挂载。总览图写入本机临时目录。注意：手机同步走局域网，但 Agent 读取的图片会进入当前模型上下文；请按模型提供方的数据政策决定是否使用。
+
 ## 诊断
 
 ```sh
